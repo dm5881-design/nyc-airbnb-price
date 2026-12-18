@@ -1,117 +1,157 @@
-# Predicting NYC Airbnb Prices
+# How much does an NYC Airbnb cost per night? Predicting listing prices
 
-**Data Bootcamp (ECON-UB 232), Fall 2026 – Final Project**
-**By:** Dianna Mirtayeva
+**Dianna Mirtayeva** · Data Bootcamp · Final Project · Fall 2026
 
-## Repository contents
+![every listing colored by price](figures/04_price_map.png)
 
-| File | What it is |
-|---|---|
-| `01_eda.ipynb` | exploratory data analysis: cleaning, price distribution, borough/room type, location map, correlations |
-| `02_modeling.ipynb` | the models: baseline, linear regression, decision tree, random forest, plus the comparison |
-| `src/prep.py` | cleaning and feature code, used by both notebooks |
-| `data/AB_NYC_2019.csv` | the dataset |
-| `requirements.txt` | packages needed |
+## Repo layout
 
-To run it: `pip install -r requirements.txt`, then open the notebooks in order. Run them from the repo folder so the `data/` and `src/` paths work.
+```
+nyc-airbnb-price/
+├── README.md                 <- the write up (you're reading it)
+├── data/AB_NYC_2019.csv      <- raw data (Kaggle / Inside Airbnb)
+├── src/
+│   ├── data_prep.py          <- loading, cleaning, feature engineering
+│   ├── modeling.py           <- feature matrix, train/test split, metrics
+│   └── plot_style.py         <- my chart colors (NYC subway line colors)
+├── notebooks/
+│   ├── 01_eda.ipynb          <- exploratory data analysis
+│   └── 02_modeling.ipynb     <- baseline, linear regression, decision tree, random forest
+├── figures/                  <- every chart, saved from the notebooks
+└── requirements.txt
+```
+
+The code is kept separate from the analysis: the `src/` files do the actual work and both notebooks import from them, so the EDA and the models are always using the exact same cleaned data. To rerun everything: `pip install -r requirements.txt`, then open the notebooks from inside `notebooks/` and run them in order (02 takes ~3 min, mostly the random forest).
 
 ---
 
 ## 1. Introduction
 
-If you're a new Airbnb host in NYC, how much should you charge per night? And if you're a guest, is a listing overpriced? In this project I try to **predict a listing's nightly price** from information that's in the listing: neighborhood, room type, number of reviews, availability and minimum nights. Price is a number, so this is a **regression** problem.
+If you're a host putting your apartment on Airbnb, the first hard question is what to charge. Too high and nobody books, too low and you lose money. As a guest you also want to know if a listing is a good deal or overpriced for where it is.
 
-I started with a simple linear regression and then tried a decision tree and a random forest to see if they predict better.
+So the question for this project is: **can we predict a listing's nightly price from things like its neighbourhood, room type, number of reviews, availability and minimum nights?** Price is a continuous number, so this is a regression problem. I compared four models: a baseline that always guesses the median, linear regression, a decision tree, and a random forest.
 
 **Summary of findings**
-- **Room type and location explain most of the price.** An entire home costs more than double a private room, and Manhattan is about 78% pricier than the Bronx once room type is held fixed.
-- **The random forest did best.** On the test set it explains about **65%** of the variation in log(price) and is off by **about \$44** on a typical listing (MAE). The median-guess baseline is off by \$72, and the simple linear regression by \$51.
-- A lot of the price is still unexplained, because the data doesn't include size, bedrooms, amenities or photos.
+- The **random forest** is the best model. On listings it never saw, it's off by **$43 on average** (median miss $22) and explains **66% of the variance in log price**. The baseline is off by $71, linear regression by $47
+- **Room type matters most.** Holding location fixed, a private room is about 52% cheaper than an entire apartment and a shared room about 67% cheaper
+- **Location is second**: Manhattan listings are ~35% more expensive than the Bronx even after controlling for everything else, and price drops ~2% for every km away from Times Square
+- Reviews, availability and minimum nights have weak, non-linear effects. Linear regression basically ignores them, the random forest actually uses them
+- The models' weak spot is **expensive listings** (over $400), which they underpredict by a lot, because the data has nothing about bedrooms, size or amenities
 
 ## 2. Data description
 
-- **Source:** [New York City Airbnb Open Data](https://www.kaggle.com/datasets/dgomonov/new-york-city-airbnb-open-data) on Kaggle, originally scraped by [Inside Airbnb](http://insideairbnb.com/) in 2019.
-- **Unit of observation:** one row = one listing. 48,895 listings, 16 columns.
-- **Target:** `price` (USD per night).
-- **Features used:**
-  - `neighbourhood_group` (borough)
-  - `neighbourhood` (the 30 most common, the rest grouped as "Other")
-  - `latitude`, `longitude`
-  - `room_type`
-  - `minimum_nights`
-  - `number_of_reviews`, `reviews_per_month`
-  - `availability_365`
-  - `calculated_host_listings_count`
-  - `days_since_review` (made from `last_review`)
+**Source:** "New York City Airbnb Open Data" on Kaggle (uploaded by dgomonov), which comes from [Inside Airbnb](http://insideairbnb.com/), a project that scrapes public Airbnb listings. It's a snapshot of NYC listings in 2019 (the latest review date in the file is July 8, 2019).
 
-**Cleaning** (see `src/prep.py`):
-- dropped 11 listings priced at \$0 and 239 listings above \$1,000 a night (about 0.5% of rows). These are mostly luxury or fake listings that would distort the models
-- dropped listings with a minimum stay over 365 nights
-- set `reviews_per_month` to 0 for listings with no reviews (that's why it was missing)
-- turned the `last_review` date into days since the last review
+**Size:** 48,895 listings, 16 columns.
 
-This leaves **48,631 listings**.
+| column | what it is |
+|---|---|
+| `price` | **target**, price per night in $ |
+| `neighbourhood_group` | borough (Manhattan, Brooklyn, Queens, Bronx, Staten Island) |
+| `neighbourhood` | 221 neighbourhoods |
+| `latitude`, `longitude` | location |
+| `room_type` | Entire home/apt, Private room, Shared room |
+| `minimum_nights` | minimum stay |
+| `number_of_reviews`, `reviews_per_month`, `last_review` | review activity |
+| `calculated_host_listings_count` | how many listings the host has |
+| `availability_365` | days per year the listing is bookable |
+| `name`, `host_name`, `id`, `host_id` | text / ids |
 
-**What the EDA showed:**
-- Price is very right-skewed (median \$106, max \$10,000), so I model **log(price)** and convert predictions back to dollars.
-- Median prices: entire home \$160, private room \$70, shared room \$45.
-- Manhattan and Brooklyn are about 85% of the listings.
-- On a map, prices are highest in lower and midtown Manhattan and drop as you move away.
-- Each numeric feature on its own is only weakly correlated with log(price); all correlations are under 0.15.
+**Cleaning** (all in `src/data_prep.py`):
+- Price was very skewed: median $106, but 11 listings at $0 and a max of $10,000. I kept listings between **$10 and $1,000**, which drops 250 rows (0.5%)
+- `reviews_per_month` was missing for the 10,052 listings with zero reviews, so I filled it with 0
+- capped `minimum_nights` at 365 (some were 1,250)
+- I model **log(price)** instead of price. The log version is close to a normal distribution, and it makes coefficients read as % changes, which makes more sense for prices
+
+**Features I made:**
+- `dist_times_sq_km`: distance to Times Square using the haversine formula on lat/long
+- `days_since_review` and `has_reviews`: is the listing still active?
+- `is_blocked`: availability = 0 (36% of listings, probably inactive calendars)
+- `multi_host`: host has more than one listing
+- title keywords: whether the name contains "luxury", "cozy", "studio", "loft", "view", plus title length
+- neighbourhoods with fewer than 100 listings (156 of the 221) grouped into "Other"
+
+**Main things from the EDA** (`notebooks/01_eda.ipynb`):
+
+| | |
+|---|---|
+| ![](figures/03_price_by_borough.png) | ![](figures/06_room_type.png) |
+
+- Median price: Manhattan $149, Brooklyn $90, Queens $75, Staten Island $75, Bronx $65
+- Entire home median $160 vs private room $70 vs shared $45
+- 61% of Manhattan listings are entire apartments vs ~35% in the Bronx, so part of the "Manhattan is expensive" effect is really a room type effect. But Manhattan is still the priciest inside every room type
+- Distance to Times Square has a -0.40 correlation with log price. Nothing else numeric is above 0.15
+- Most expensive neighbourhoods (100+ listings): Tribeca ($282), Midtown, Financial District, West Village. Cheapest: Borough Park, Elmhurst, East Elmhurst, Ridgewood, Woodside (~$54-60)
+- Reviews/availability/min nights relationships are weak and not straight lines (for example 1-night listings have a median of $90, 30+ night ones $130)
 
 ## 3. Models and methods
 
-- **Train/test split:** 80/20 (38,904 train, 9,727 test) with a fixed random seed. The test set was only used for the final comparison.
-- **Target:** log(price). Errors are reported in dollars after converting back.
-- **Preprocessing:** one-hot encoding for borough, room type and neighbourhood, inside a scikit-learn `Pipeline` with `ColumnTransformer`.
-- **Models:**
-  1. **Baseline:** predict the median log price for every listing.
-  2. **Linear regression (simple):** borough, room type, number of reviews, availability, minimum nights (the original proposal features).
-  3. **Linear regression (all features):** adds neighbourhood, lat/long, reviews per month, host listing count and days since review.
-  4. **Decision tree:** `max_depth` picked using a separate validation split taken from the training data. I tried depths 1–20 and depth 8 had the lowest validation error.
-  5. **Random forest:** 200 trees, `min_samples_leaf=5`, `max_features=0.5`.
-- **Metrics:** RMSE and MAE in dollars, and R² on log(price).
+**Setup**
+- 89 features after one-hot encoding (borough, room type, neighbourhood)
+- target = log(price)
+- 80/20 train/test split with a fixed random seed (38,916 train / 9,729 test). The test set is only used for the final evaluation of each model
+- hyperparameters picked with cross validation **on the training set only**
+- metrics reported in dollars (MAE, median absolute error, RMSE) after converting predictions back with exp(), plus R² on both the log and dollar scale
+
+**Models**
+1. **Baseline**: always predicts the training median. Anything useful has to beat this
+2. **Linear regression** (scikit-learn `LinearRegression`): checked with 5-fold CV. Easy to interpret since each coefficient is a % change in price
+3. **Decision tree** (`DecisionTreeRegressor`): grid search over `max_depth` (2 to unlimited) and `min_samples_leaf` (1, 10, 30, 60), 5-fold CV, 36 combinations. Best: depth 10, leaf size 60
+4. **Random forest** (`RandomForestRegressor`): grid search over `max_features` (0.33, 0.6) and `min_samples_leaf` (3, 8) with 100 trees and 3-fold CV (fewer folds because each fit is slow). Best: max_features 0.33, leaf size 3. Final model refit with 200 trees
+
+For interpretation I used the linear regression coefficients and **permutation importance** for the random forest (shuffle one column, see how much worse the test error gets), since the built-in tree importance is known to favor continuous columns.
 
 ## 4. Results and interpretation
 
-| Model | RMSE (\$) | MAE (\$) | R² (log price) |
-|---|---|---|---|
-| Baseline (median) | 118.0 | 71.5 | 0.00 |
-| Linear regression (simple) | 93.8 | 51.2 | 0.52 |
-| Linear regression (all features) | 90.4 | 48.8 | 0.57 |
-| Decision tree (depth 8) | 87.8 | 46.9 | 0.60 |
-| **Random forest** | **82.5** | **43.6** | **0.65** |
+![model comparison](figures/13_model_comparison.png)
 
-**Linear regression coefficients (simple model).** Because the target is log(price), the coefficients can be read as % changes, holding the other features fixed:
-- private room: about **54% cheaper** than an entire home
-- shared room: about **69% cheaper** than an entire home
-- compared to the Bronx: Manhattan **+78%**, Brooklyn **+30%**, Queens **+14%**, Staten Island about the same
-- each extra day of availability per year: about +0.07%, so a listing open all year is roughly 26% pricier than one that's never open
-- each extra minimum night: about −0.3%
-- more reviews: very slightly cheaper, probably because cheaper places get booked more often
+| model | MAE | median abs error | RMSE | R² (log price) | R² ($) |
+|---|---|---|---|---|---|
+| Baseline (median) | $71.4 | $45.0 | $118.3 | -0.01 | -0.09 |
+| Linear Regression | $46.9 | $25.0 | $88.2 | 0.59 | 0.39 |
+| Decision Tree | $46.1 | $23.8 | $86.8 | 0.61 | 0.41 |
+| **Random Forest** | **$42.5** | **$22.3** | **$81.2** | **0.66** | **0.49** |
 
-**Decision tree.** Training error keeps falling as the tree gets deeper, but validation error bottoms out at depth 8 and then rises. That's overfitting, and it's why the depth had to be tuned.
+**Linear regression** gets most of the way there. It cuts the baseline error by about a third, and the CV error (0.427 on the log scale) matched the test error, so no overfitting. Its coefficients are the easiest way to explain what drives price:
 
-**Random forest.** It's the best on every metric. It improves on the simple linear model by about \$7–8 in MAE, mostly because it can use exact location (lat/long) and combinations like "entire home in Manhattan." Its top features are:
-1. room type (entire home / private room)
-2. longitude and latitude
-3. availability
-4. being in Manhattan
+![coefficients](figures/10_lr_coefficients.png)
 
-**Where it struggles.**
-- It pulls predictions toward the middle, so expensive listings get under-predicted and the cheapest ones over-predicted.
-- Typical errors are about \$37 for entire homes and about \$14 for private rooms.
-- An R² of 0.65 is decent, but about a third of the variation is still unexplained.
+Private room -52%, shared room -67%, Manhattan +35%, "luxury" in the title +21%, "cozy" -11%, about -2% per km from Times Square. One thing I didn't expect: "studio" looked expensive in the EDA (studios are entire apartments), but once room type is controlled for, studios are 23% *cheaper* than other entire apartments, which makes sense because they're smaller.
+
+**The decision tree** barely beat linear regression ($46 vs $47). The depth curve shows how fast a tree overfits: unlimited depth gets almost zero training error but much worse CV error. The first splits of a small tree are private room → shared room → distance to Times Square → Midtown, so it found the same two big drivers as the EDA on its own.
+
+![tree](figures/12_small_tree.png)
+
+**The random forest** was best on every metric. The out-of-bag R² (0.657) is basically the same as the test R² (0.658), so the result looks reliable and not lucky. Averaging many trees trained on different rows and columns removes the blockiness of a single tree. Permutation importance:
+
+![importance](figures/15_rf_importance.png)
+
+Room type is still #1 by far, then location (distance, longitude). But **availability_365 and minimum_nights** come next, two features linear regression gave almost no weight. So the non-linear patterns from the EDA were real, and that's a big part of why the forest wins.
+
+**Where it fails.** The typical listing is off by about 22%, and that's pretty even across boroughs (21-24%) and room types. But the model squeezes everything toward the middle: it overpredicts cheap listings a little and **badly underpredicts expensive ones** (median miss of about -$293 for listings over $400). This isn't really fixable with these columns. What makes a place cost $600 is bedrooms, size, design, amenities, and none of that is in this dataset.
+
+![errors](figures/16_errors.png)
+
+**How useful is this in practice?** Being off by ~$43 (or ~22%) on a typical $100-150 listing is good enough to tell a new host a reasonable price range for their area and room type, or to flag a listing as clearly over/under priced. It's not good enough to set an exact price, especially for high-end places.
 
 ## 5. Conclusion and next steps
 
-Room type and location drive most of an NYC Airbnb's price. More flexible models help: going from linear regression to a random forest cut the typical error from about \$51 to about \$44. The ranking of models matched what I expected, though the gain from the forest was smaller than I thought it would be. The data is probably missing the most important information, not the model.
+**Summary.** I predicted nightly NYC Airbnb prices with three models. The random forest did best (MAE $43, R² 0.66 on log price), followed by the decision tree and linear regression, which were close to each other (~$46-47). Room type and location explain most of the price, and the forest gets its extra edge from non-linear effects of availability and minimum nights. Linear regression is still useful as the "explainable" model.
+
+**Limitations**
+- The data is from **2019**, before COVID and before NYC's 2023 short-term rental law (Local Law 18), which removed most short stays. Prices and the market look really different now, so this model shouldn't be used for current prices without retraining
+- Listed price ≠ price people actually pay (no info on discounts, cleaning fees or occupancy)
+- No info about the apartment itself (bedrooms, bathrooms, size, amenities, photos)
+- I dropped prices over $1,000, so the model doesn't apply to the very top of the market
 
 **Next steps**
-- **More features.** The newer [Inside Airbnb](http://insideairbnb.com/get-the-data/) files have bedrooms, bathrooms, accommodates, amenities and review scores, which should help a lot.
-- **Text.** Listing names like "Luxury 3BR loft" carry information. A next step is to turn names into embeddings with a pre-trained Hugging Face sentence-transformer and add them as features.
-- **Better models and tuning.** Try gradient boosting (e.g. `HistGradientBoostingRegressor`) and cross-validated hyperparameter search for the forest.
-- **Time.** The data is one snapshot from 2019, before COVID. Prices and the number of listings have changed a lot since, so the model should be retrained on current data before anyone uses it.
-- **Limitations:**
-  - Listed price isn't the price guests actually pay; there are discounts, cleaning fees and seasonal changes.
-  - Dropping listings above \$1,000 means the model shouldn't be used for luxury listings.
+1. **Use the full Inside Airbnb file** (`listings.csv.gz` has 70+ columns): bedrooms, bathrooms, accommodates, amenities, review scores, superhost status. I expect this would help the expensive listings the most
+2. **Gradient boosting** (XGBoost / LightGBM) usually beats random forest on tabular data like this, plus a bigger hyperparameter search
+3. **Better location features**: distance to the nearest subway station (MTA station data is public), number of nearby restaurants/attractions, instead of just Times Square
+4. **Text features from titles/descriptions** with TF-IDF, since even 5 hand picked words already helped
+5. **Retrain on recent data** and compare 2019 vs now to see how the 2023 law changed prices
+6. Predict a **price range** (quantile regression) instead of one number, which is more honest given the 22% typical error and more useful for a host
+
+---
+
+*Data: Kaggle "New York City Airbnb Open Data" (dgomonov), originally from Inside Airbnb. Tools: pandas, numpy, matplotlib, seaborn, scikit-learn.*
